@@ -1,0 +1,119 @@
+name: Deploy Sample Service
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target deployment environment"
+        required: false
+        default: "production"
+        type: choice
+        options:
+          - development
+          - staging
+          - production
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    env:
+      SERVICE_NAME: sample-service
+      DEPLOY_ENV: ${{ inputs.environment || 'production' }}
+      CHANGEGUARD_URL: ${{ secrets.CHANGEGUARD_URL }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify FastAPI app imports
+        run: python -c "from main import app; print(app.title)"
+
+      - name: Prepare deployment metadata
+        run: |
+          EVENT_ID="$(uuidgen | tr '[:upper:]' '[:lower:]')"
+          VERSION="v-${GITHUB_SHA::7}"
+          echo "EVENT_ID=${EVENT_ID}" >> "$GITHUB_ENV"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "COMMIT_ID=${GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - name: Notify ChangeGuard (deployment started)
+        run: |
+          if [ -z "$CHANGEGUARD_URL" ]; then
+            echo "CHANGEGUARD_URL secret is not set; skipping start webhook."
+            exit 0
+          fi
+          TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          PAYLOAD="$(jq -n \
+            --arg event_id "$EVENT_ID" \
+            --arg service "$SERVICE_NAME" \
+            --arg version "$VERSION" \
+            --arg commit_id "$COMMIT_ID" \
+            --arg environment "$DEPLOY_ENV" \
+            --arg status "started" \
+            --arg timestamp "$TIMESTAMP" \
+            '{event_id: $event_id, service: $service, version: $version, commit_id: $commit_id, environment: $environment, status: $status, timestamp: $timestamp}')"
+          curl --fail-with-body -sS -X POST "${CHANGEGUARD_URL%/}/webhooks/deployments" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD"
+          echo "STARTED_EVENT_SENT=true" >> "$GITHUB_ENV"
+
+      - name: Deploy sample_service
+        run: |
+          echo "Deploying ${SERVICE_NAME} ${VERSION} (${COMMIT_ID}) to ${DEPLOY_ENV}"
+          # Replace this step with your actual deployment command (SSH, Docker, cloud CLI, etc.).
+
+      - name: Notify ChangeGuard (deployment success)
+        if: success()
+        run: |
+          if [ -z "$CHANGEGUARD_URL" ]; then
+            echo "CHANGEGUARD_URL secret is not set; skipping success webhook."
+            exit 0
+          fi
+          TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          PAYLOAD="$(jq -n \
+            --arg event_id "$EVENT_ID" \
+            --arg service "$SERVICE_NAME" \
+            --arg version "$VERSION" \
+            --arg commit_id "$COMMIT_ID" \
+            --arg environment "$DEPLOY_ENV" \
+            --arg status "success" \
+            --arg timestamp "$TIMESTAMP" \
+            '{event_id: $event_id, service: $service, version: $version, commit_id: $commit_id, environment: $environment, status: $status, timestamp: $timestamp}')"
+          curl --fail-with-body -sS -X POST "${CHANGEGUARD_URL%/}/webhooks/deployments" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD"
+
+      - name: Notify ChangeGuard (deployment failed)
+        if: failure() && env.STARTED_EVENT_SENT == 'true'
+        run: |
+          if [ -z "$CHANGEGUARD_URL" ]; then
+            echo "CHANGEGUARD_URL secret is not set; skipping failure webhook."
+            exit 0
+          fi
+          TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          PAYLOAD="$(jq -n \
+            --arg event_id "$EVENT_ID" \
+            --arg service "$SERVICE_NAME" \
+            --arg version "$VERSION" \
+            --arg commit_id "$COMMIT_ID" \
+            --arg environment "$DEPLOY_ENV" \
+            --arg status "failed" \
+            --arg timestamp "$TIMESTAMP" \
+            '{event_id: $event_id, service: $service, version: $version, commit_id: $commit_id, environment: $environment, status: $status, timestamp: $timestamp}')"
+          curl --fail-with-body -sS -X POST "${CHANGEGUARD_URL%/}/webhooks/deployments" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD"
